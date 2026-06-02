@@ -26,6 +26,7 @@
   - [Step 8 — Disable the Continue button](#step-8--disable-the-continue-button)
   - [Step 9 — Fix the summary label](#step-9--fix-the-summary-label)
 - [📄 Complete File](#-complete-file)
+- [🧾 Order confirmation page](#-order-confirmation-page)
 - [🧪 Testing](#-testing)
 - [📄 License](#-license)
 
@@ -736,6 +737,113 @@ const Payment = ({
 
 export default Payment
 ```
+
+---
+
+## 🧾 Order confirmation page
+
+The Medusa starter's order page renders the payment method with a hard lookup:
+
+```tsx
+// src/modules/order/components/payment-details/index.tsx
+{paymentInfoMap[payment.provider_id].title}
+```
+
+`paymentInfoMap` (in `src/lib/constants.tsx`) ships with no entry for the PayPal
+providers (`pp_paypal_paypal`, `pp_paypal_card_paypal_card`), so after a PayPal
+payment — and especially a **card** payment — the confirmation page throws:
+
+```
+Cannot read properties of undefined (reading 'title')
+```
+
+Pick **one** of the two fixes below.
+
+### Option A — Add the providers to `paymentInfoMap` (quickest)
+
+**Step 1.** Open `src/lib/constants.tsx` in your storefront.
+
+**Step 2.** Add both PayPal providers to the `paymentInfoMap` object. The starter
+already imports `CreditCard`, so no new import is needed (swap in your own
+`<PayPal />` icon if you prefer):
+
+```tsx
+export const paymentInfoMap: Record<
+  string,
+  { title: string; icon: React.JSX.Element }
+> = {
+  // ...your existing entries...
+  pp_paypal_paypal: {
+    title: "PayPal",
+    icon: <CreditCard />,
+  },
+  pp_paypal_card_paypal_card: {
+    title: "Credit or Debit Card",
+    icon: <CreditCard />,
+  },
+}
+```
+
+**Step 3 (recommended).** Make the lookups in
+`src/modules/order/components/payment-details/index.tsx` null-safe, so an unknown
+or missing provider can never crash the confirmation page again:
+
+```tsx
+// guard the payment access and both map lookups:
+const payment = order.payment_collections?.[0]?.payments?.[0]
+// ...
+{paymentInfoMap[payment.provider_id]?.title}
+// ...
+{paymentInfoMap[payment.provider_id]?.icon}
+```
+
+**Step 4.** Restart the storefront dev server and re-run a card checkout — the
+confirmation page now shows **"Credit or Debit Card"**.
+
+### Option B — Use `getPaymentLabel` (matches your Admin titles)
+
+Use the **server-safe** helpers from the `/order` subpath (no React, safe to
+import in the server-rendered order page). `fetchPayPalConfig` reads the titles
+configured in **Medusa Admin → Settings → PayPal** (`paypal_title` /
+`card_title`), so the order page shows the **same labels as checkout** — without
+touching `constants.tsx`:
+
+```tsx
+import { getPaymentLabel, fetchPayPalConfig } from "@easypayment/medusa-paypal-ui/order"
+
+// Make the component async (it's a server component) and fetch the admin titles:
+const PaymentDetails = async ({ order }: { order: any }) => {
+  const payment = order.payment_collections?.[0]?.payments?.[0]
+
+  const titles = await fetchPayPalConfig({
+    baseUrl: process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL!,
+    publishableApiKey: process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY,
+  })
+
+  return (
+    // ...
+    <Text className="txt-medium text-ui-fg-subtle" data-testid="payment-method">
+      {getPaymentLabel(
+        payment?.provider_id,
+        paymentInfoMap[payment?.provider_id]?.title,
+        titles
+      )}
+    </Text>
+    // ...
+  )
+}
+```
+
+If that component also renders an icon, guard it too:
+
+```tsx
+{paymentInfoMap[payment.provider_id]?.icon ?? <CreditCard />}
+```
+
+`getPaymentLabel(providerId, fallback?, titles?)` resolves, in order: the
+**admin-configured PayPal/card title** (`titles`) → built-in default → your
+`fallback` → the raw id. It never throws on an unknown provider. If you'd rather
+not fetch, omit `titles` and it falls back to the default labels.
 
 ---
 

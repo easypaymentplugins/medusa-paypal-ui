@@ -6,6 +6,7 @@ import { PayPalAdvancedCard } from "./PayPalAdvancedCard"
 import { PayPalProvider } from "./PayPalProvider"
 import { PayPalSmartButtons } from "./PayPalSmartButtons"
 import { usePayPalConfig } from "../hooks/usePayPalConfig"
+import { isNextRedirectError } from "../client/paypal"
 
 export const PAYPAL_WALLET_PROVIDER_ID = "pp_paypal_paypal" as const
 export const PAYPAL_CARD_PROVIDER_ID = "pp_paypal_card_paypal_card" as const
@@ -142,9 +143,19 @@ export function PayPalPaymentSection({
   const handlePaid = useCallback(
     (captureResult: unknown) => {
       onPaid?.(captureResult)
-      onSuccess?.(cartId)
+      // onSuccess usually calls placeOrder(), which redirects on success. Run it
+      // without blocking the spinner, but surface real failures so a captured
+      // payment never ends silently with no order and no error shown.
+      Promise.resolve(onSuccess?.(cartId)).catch((e: unknown) => {
+        if (isNextRedirectError(e)) return
+        onError?.(
+          e instanceof Error
+            ? e.message
+            : "Your payment was taken but the order could not be finalized. Please contact support before paying again."
+        )
+      })
     },
-    [cartId, onPaid, onSuccess]
+    [cartId, onPaid, onSuccess, onError]
   )
 
   if (!shouldRender) return null

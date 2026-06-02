@@ -9,7 +9,7 @@ import {
   usePayPalCardFields,
 } from "@paypal/react-paypal-js"
 
-import { createPayPalStoreApi } from "../client/paypal"
+import { createPayPalStoreApi, markPaymentComplete } from "../client/paypal"
 import type { PayPalConfig } from "../client/types"
 
 const SPIN_STYLE = `@keyframes _pp_spin { to { transform: rotate(360deg) } }`
@@ -58,34 +58,16 @@ const labelStyle: React.CSSProperties = {
   letterSpacing: "0.01em",
 }
 
-async function markPaymentComplete(
-  baseUrl: string,
-  cartId: string,
-  publishableApiKey?: string
-): Promise<void> {
-  try {
-    await fetch(`${baseUrl.replace(/\/$/, "")}/store/paypal-complete`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(publishableApiKey ? { "x-publishable-api-key": publishableApiKey } : {}),
-      },
-      body: JSON.stringify({ cart_id: cartId }),
-      credentials: "include",
-    })
-  } catch (e) {
-    console.warn("[PayPal Card] paypal-complete call failed:", e)
-  }
-}
-
 function SubmitButton({
   disabled,
   label,
   onSubmit,
+  onSubmitError,
 }: {
   disabled: boolean
   label: string
   onSubmit: () => void
+  onSubmitError: (message: string) => void
 }) {
   const { cardFieldsForm } = usePayPalCardFields()
   const isDisabled = disabled || !cardFieldsForm
@@ -96,7 +78,17 @@ function SubmitButton({
       disabled={isDisabled}
       onClick={() => {
         onSubmit()
-        cardFieldsForm?.submit()
+        // submit() can reject (network / tokenization / 3DS) WITHOUT firing the
+        // provider onError, which would otherwise leave the "Processing…"
+        // overlay stuck forever. Always catch it and surface the error.
+        const submitted = cardFieldsForm?.submit()
+        if (submitted && typeof submitted.catch === "function") {
+          submitted.catch((e: unknown) => {
+            onSubmitError(
+              e instanceof Error ? e.message : "Card payment failed. Please try again."
+            )
+          })
+        }
       }}
       style={{
         width: "100%",
@@ -224,7 +216,7 @@ export function PayPalAdvancedCard(props: {
         style={cardStyle}
         createOrder={async () => {
           setError(null)
-          const r = await api.createOrder(cartId)
+          const r = await api.createOrder(cartId, true)
           return r.id
         }}
         onApprove={async (data: { orderID?: string }) => {
@@ -233,13 +225,14 @@ export function PayPalAdvancedCard(props: {
             const orderId = String(data?.orderID || "")
             const result = await api.captureOrder(cartId, orderId)
 
-            await markPaymentComplete(baseUrl, cartId, publishableApiKey)
+            const completeResult = await markPaymentComplete(baseUrl, cartId, publishableApiKey)
 
-            onPaid?.(result)
+            onPaid?.({ ...result, ...completeResult })
           } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : "Card payment failed"
             setError(msg)
             onError?.(msg)
+          } finally {
             setSubmitting(false)
           }
         }}
@@ -339,6 +332,11 @@ export function PayPalAdvancedCard(props: {
             onSubmit={() => {
               setError(null)
               setSubmitting(true)
+            }}
+            onSubmitError={(msg) => {
+              setError(msg)
+              onError?.(msg)
+              setSubmitting(false)
             }}
           />
 

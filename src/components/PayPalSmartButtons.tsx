@@ -1,7 +1,7 @@
 "use client"
 import React, { useMemo, useState } from "react"
 import { PayPalButtons } from "@paypal/react-paypal-js"
-import { createPayPalStoreApi } from "../client/paypal"
+import { createPayPalStoreApi, markPaymentComplete } from "../client/paypal"
 import type { PayPalConfig } from "../client/types"
 
 const SPIN_STYLE = `@keyframes _pp_spin { to { transform: rotate(360deg) } }`
@@ -11,26 +11,6 @@ const BUTTON_WIDTH_MAP: Record<string, string> = {
   medium: "400px",
   large: "500px",
   responsive: "100%",
-}
-
-async function markPaymentComplete(
-  baseUrl: string,
-  cartId: string,
-  publishableApiKey?: string
-): Promise<void> {
-  try {
-    await fetch(`${baseUrl.replace(/\/$/, "")}/store/paypal-complete`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(publishableApiKey ? { "x-publishable-api-key": publishableApiKey } : {}),
-      },
-      body: JSON.stringify({ cart_id: cartId }),
-      credentials: "include",
-    })
-  } catch (e) {
-    console.warn("[PayPal] paypal-complete call failed:", e)
-  }
 }
 
 export function PayPalSmartButtons(props: {
@@ -151,13 +131,14 @@ export function PayPalSmartButtons(props: {
             const orderId = String(data?.orderID || "")
             const result = await api.captureOrder(cartId, orderId)
 
-            await markPaymentComplete(baseUrl, cartId, publishableApiKey)
+            const completeResult = await markPaymentComplete(baseUrl, cartId, publishableApiKey)
 
-            onPaid?.(result)
+            onPaid?.({ ...result, ...completeResult })
           } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : "Payment capture failed"
             setError(msg)
             onError?.(msg)
+          } finally {
             setProcessing(false)
           }
         }}

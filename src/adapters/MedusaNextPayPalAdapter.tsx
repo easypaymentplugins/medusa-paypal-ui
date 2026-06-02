@@ -6,6 +6,7 @@ import { PayPalAdvancedCard } from "../components/PayPalAdvancedCard"
 import { PayPalProvider } from "../components/PayPalProvider"
 import { PayPalSmartButtons } from "../components/PayPalSmartButtons"
 import { usePayPalConfig } from "../hooks/usePayPalConfig"
+import { isNextRedirectError } from "../client/paypal"
 
 const DEFAULT_PAYPAL_PROVIDER_ID = "pp_paypal_paypal"
 const DEFAULT_PAYPAL_CARD_PROVIDER_ID = "pp_paypal_card_paypal_card"
@@ -109,9 +110,19 @@ export function MedusaNextPayPalAdapter(props: MedusaNextPayPalAdapterProps) {
   const handlePaid = useCallback(
     (captureResult: unknown) => {
       onPaid?.(captureResult)
-      onSuccess?.(cartId)
+      // onSuccess usually calls placeOrder(), which redirects on success. Run it
+      // without blocking the spinner, but surface real failures so a captured
+      // payment never ends silently with no order and no error shown.
+      Promise.resolve(onSuccess?.(cartId)).catch((e: unknown) => {
+        if (isNextRedirectError(e)) return
+        onError?.(
+          e instanceof Error
+            ? e.message
+            : "Your payment was taken but the order could not be finalized. Please contact support before paying again."
+        )
+      })
     },
-    [cartId, onPaid, onSuccess]
+    [cartId, onPaid, onSuccess, onError]
   )
 
   if (!shouldRender) return null
@@ -121,10 +132,10 @@ export function MedusaNextPayPalAdapter(props: MedusaNextPayPalAdapterProps) {
   if (error) return <PayPalErrorCard message={error} />
 
   if (!config) return null
-  if (config.paypal_enabled === false) return null
 
   const isCardProvider = selectedProviderId === paypalCardProviderId
-  if (selectedProviderId === paypalCardProviderId && config.card_enabled === false) return null
+  if (config.paypal_enabled === false && !isCardProvider) return null
+  if (isCardProvider && config.card_enabled === false) return null
 
   const disableFunding = Array.isArray(config.disable_buttons)
     ? config.disable_buttons.join(",")
@@ -138,7 +149,7 @@ export function MedusaNextPayPalAdapter(props: MedusaNextPayPalAdapterProps) {
         intent={config.intent === "authorize" ? "authorize" : "capture"}
         disableFunding={disableFunding}
       >
-        {selectedProviderId === paypalCardProviderId ? (
+        {isCardProvider ? (
           <PayPalAdvancedCard
             baseUrl={baseUrl}
             publishableApiKey={publishableApiKey}

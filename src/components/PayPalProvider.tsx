@@ -18,7 +18,6 @@ export function PayPalProvider(props: {
   const options = useMemo((): ReactPayPalScriptOptions => {
     return {
       clientId: config.client_id,
-      "client-id": config.client_id,
       currency: config.currency,
       intent,
       components: config.client_token ? "buttons,card-fields" : "buttons",

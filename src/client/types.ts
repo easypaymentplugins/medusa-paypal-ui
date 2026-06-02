@@ -13,7 +13,7 @@ export type PayPalConfig = {
   card_title?: string
   card_three_ds?: "sli" | "when_required" | "always"
   button_color?: "gold" | "blue" | "silver" | "black" | "white"
-  button_shape?: "rect" | "pill" | "sharp"
+  button_shape?: "rect" | "pill"
   button_width?: string
   button_height?: number
   button_label?: "paypal" | "checkout" | "buynow" | "pay" | "installment"
