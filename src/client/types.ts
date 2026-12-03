@@ -21,6 +21,16 @@ export type PayPalConfig = {
 }
 
 export type PayPalSettingsResponse = {
+  /**
+   * What `GET /store/paypal/settings` actually returns: the configured
+   * payment action and whether advanced card fields are enabled.
+   */
+  paymentAction?: "capture" | "authorize"
+  advancedCardEnabled?: boolean
+  /**
+   * @deprecated The settings endpoint has never returned a `data` envelope —
+   * kept only so existing (already-null-safe) consumer code keeps compiling.
+   */
   data?: {
     api_details?: { currency_code?: string }
     paypal_settings?: Record<string, unknown>

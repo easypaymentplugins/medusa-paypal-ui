@@ -1,13 +1,27 @@
 "use client"
 
+/* eslint-disable react-hooks/set-state-in-effect --
+   This hook mirrors an external module-level cache into React state inside
+   its fetch effect (cache seed, enabled gate, fetch results). Each sync set
+   runs at most once per key change, not per render, so no render cascade. */
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPayPalStoreApi } from "../client/paypal"
+import { HttpError } from "../client/http"
+import {
+  configCacheKey,
+  fetchPayPalConfigShared,
+  getCachedPayPalConfig,
+} from "../client/config-cache"
+import type { PayPalConfig } from "../client/types"
 
 type Args = {
   baseUrl: string
   publishableApiKey?: string
   cartId?: string
+  /** See `usePayPalConfig` — include to bust the cache on currency switches. */
+  currencyCode?: string
+  credentials?: RequestCredentials
   enabled?: boolean
 }
 
@@ -17,13 +31,13 @@ type Result = {
   cardEnabled: boolean
   cardTitle: string
   loading: boolean
-}
-
-const _cache = new Map<string, { result: Result; at: number }>()
-const CACHE_TTL = 5 * 60 * 1000
-
-function cacheKey(baseUrl: string, cartId?: string) {
-  return `ppm::${baseUrl}::${cartId ?? ""}`
+  /**
+   * Non-null when the config fetch failed and the returned flags are the
+   * optimistic defaults rather than the merchant's real settings. Storefronts
+   * can use this to hide or annotate the PayPal options instead of advertising
+   * methods that will fail once selected.
+   */
+  error: string | null
 }
 
 const DEFAULT_RESULT: Result = {
@@ -32,24 +46,50 @@ const DEFAULT_RESULT: Result = {
   cardEnabled: true,
   cardTitle: "Credit or Debit Card",
   loading: false,
+  error: null,
+}
+
+function toResult(cfg: PayPalConfig): Result {
+  return {
+    paypalEnabled: cfg.paypal_enabled !== false,
+    paypalTitle:
+      typeof cfg.paypal_title === "string" && cfg.paypal_title
+        ? cfg.paypal_title
+        : "PayPal",
+    cardEnabled: cfg.card_enabled !== false,
+    cardTitle:
+      typeof cfg.card_title === "string" && cfg.card_title
+        ? cfg.card_title
+        : "Credit or Debit Card",
+    loading: false,
+    error: null,
+  }
 }
 
 export function usePayPalPaymentMethods({
   baseUrl,
   publishableApiKey,
   cartId,
+  currencyCode,
+  credentials,
   enabled = true,
 }: Args): Result {
   const api = useMemo(
-    () => createPayPalStoreApi({ baseUrl, publishableApiKey }),
-    [baseUrl, publishableApiKey]
+    () => createPayPalStoreApi({ baseUrl, publishableApiKey, credentials }),
+    [baseUrl, publishableApiKey, credentials]
   )
 
-  const key = cacheKey(baseUrl, cartId)
-  const hit = _cache.get(key)
-  const seed = hit && Date.now() - hit.at < CACHE_TTL ? hit.result : null
+  const key = configCacheKey({
+    baseUrl,
+    publishableApiKey,
+    cartId,
+    currencyCode,
+  })
+  const seed = getCachedPayPalConfig(key)
 
-  const [result, setResult] = useState<Result>(seed ?? { ...DEFAULT_RESULT, loading: enabled })
+  const [result, setResult] = useState<Result>(
+    seed ? toResult(seed) : { ...DEFAULT_RESULT, loading: enabled }
+  )
   const fetchIdRef = useRef(0)
 
   useEffect(() => {
@@ -58,64 +98,53 @@ export function usePayPalPaymentMethods({
       return
     }
 
-    const k = cacheKey(baseUrl, cartId)
-    const cached = _cache.get(k)
-    if (cached && Date.now() - cached.at < CACHE_TTL) {
-      setResult(cached.result)
+    const cached = getCachedPayPalConfig(key)
+    if (cached) {
+      setResult(toResult(cached))
       return
     }
 
     const id = ++fetchIdRef.current
     let mounted = true
-    const controller = new AbortController()
 
     setResult((prev) => ({ ...prev, loading: true }))
-
     ;(async () => {
       try {
-        const cfg = await api.getConfig(cartId, controller.signal)
+        const cfg = await fetchPayPalConfigShared(key, () =>
+          api.getConfig(cartId)
+        )
         if (!mounted || id !== fetchIdRef.current) return
-
-        const next: Result = {
-          paypalEnabled: cfg.paypal_enabled !== false,
-          paypalTitle:
-            typeof cfg.paypal_title === "string" && cfg.paypal_title
-              ? cfg.paypal_title
-              : "PayPal",
-          cardEnabled: cfg.card_enabled !== false,
-          cardTitle:
-            typeof cfg.card_title === "string" && cfg.card_title
-              ? cfg.card_title
-              : "Credit or Debit Card",
-          loading: false,
-        }
-
-        _cache.set(k, { result: next, at: Date.now() })
-        setResult(next)
-      } catch (e: any) {
-        if (e?.name === "AbortError") return
+        setResult(toResult(cfg))
+      } catch (e: unknown) {
         if (!mounted || id !== fetchIdRef.current) return
+        const msg = e instanceof Error ? e.message : ""
 
-        if (e?.message?.includes("403") || e?.message?.includes("Forbidden")) {
-          const disabled: Result = {
+        // 403 means the backend explicitly refused (plugin disabled for this
+        // sales channel / key). Branch on the status code, not message text —
+        // the backend's JSON message rarely contains the literal "403".
+        if (e instanceof HttpError && e.status === 403) {
+          setResult({
             ...DEFAULT_RESULT,
             paypalEnabled: false,
             cardEnabled: false,
             loading: false,
-          }
-          setResult(disabled)
+            error: msg || "PayPal is disabled",
+          })
           return
         }
 
-        setResult({ ...DEFAULT_RESULT, loading: false })
+        setResult({
+          ...DEFAULT_RESULT,
+          loading: false,
+          error: msg || "Failed to load PayPal payment methods",
+        })
       }
     })()
 
     return () => {
       mounted = false
-      controller.abort()
     }
-  }, [api, baseUrl, cartId, enabled])
+  }, [api, key, cartId, enabled])
 
   return result
 }

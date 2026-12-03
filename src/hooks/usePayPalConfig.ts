@@ -1,41 +1,64 @@
 "use client"
 
+/* eslint-disable react-hooks/set-state-in-effect --
+   This hook mirrors an external module-level cache into React state inside
+   its fetch effect (cache seed, enabled gate, fetch results). Each sync set
+   runs at most once per key change, not per render, so no render cascade. */
+
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPayPalStoreApi } from "../client/paypal"
+import {
+  configCacheKey,
+  fetchPayPalConfigShared,
+  getCachedPayPalConfig,
+} from "../client/config-cache"
 import type { PayPalConfig } from "../client/types"
 
 type Args = {
   baseUrl: string
   publishableApiKey?: string
   cartId?: string
+  /**
+   * The cart's current currency code (e.g. "usd"). Optional, but recommended:
+   * when provided it becomes part of the cache key, so a region/currency
+   * switch on the same cart refetches the config instead of serving a stale
+   * one for up to 5 minutes.
+   */
+  currencyCode?: string
+  credentials?: RequestCredentials
   enabled?: boolean
-}
-
-const _cache = new Map<string, { config: PayPalConfig; at: number }>()
-const CACHE_TTL = 5 * 60 * 1000
-
-function cacheKey(baseUrl: string, cartId?: string) {
-  return `${baseUrl}::${cartId ?? ""}`
 }
 
 export function usePayPalConfig({
   baseUrl,
   publishableApiKey,
   cartId,
+  currencyCode,
+  credentials,
   enabled = true,
 }: Args) {
   const api = useMemo(
-    () => createPayPalStoreApi({ baseUrl, publishableApiKey }),
-    [baseUrl, publishableApiKey]
+    () => createPayPalStoreApi({ baseUrl, publishableApiKey, credentials }),
+    [baseUrl, publishableApiKey, credentials]
   )
 
-  const key = cacheKey(baseUrl, cartId)
-  const hit = _cache.get(key)
-  const seedConfig = hit && Date.now() - hit.at < CACHE_TTL ? hit.config : null
+  const key = configCacheKey({
+    baseUrl,
+    publishableApiKey,
+    cartId,
+    currencyCode,
+  })
+  const seedConfig = getCachedPayPalConfig(key)
 
   const [config, setConfig] = useState<PayPalConfig | null>(seedConfig)
-  const [loading, setLoading] = useState<boolean>(seedConfig === null && enabled)
+  const [loading, setLoading] = useState<boolean>(
+    seedConfig === null && enabled
+  )
   const [error, setError] = useState<string | null>(null)
+  // Bumping this re-runs the effect after an error, bypassing nothing (the
+  // failed fetch was never cached) — gives consumers a retry() without
+  // tearing down the hook.
+  const [retryToken, setRetryToken] = useState(0)
 
   const fetchIdRef = useRef(0)
 
@@ -46,10 +69,9 @@ export function usePayPalConfig({
       return
     }
 
-    const k = cacheKey(baseUrl, cartId)
-    const cached = _cache.get(k)
-    if (cached && Date.now() - cached.at < CACHE_TTL) {
-      setConfig(cached.config)
+    const cached = getCachedPayPalConfig(key)
+    if (cached) {
+      setConfig(cached)
       setLoading(false)
       setError(null)
       return
@@ -57,21 +79,21 @@ export function usePayPalConfig({
 
     const id = ++fetchIdRef.current
     let mounted = true
-    const controller = new AbortController()
 
     setLoading(true)
     setError(null)
-
     ;(async () => {
       try {
-        const cfg = await api.getConfig(cartId, controller.signal)
+        const cfg = await fetchPayPalConfigShared(key, () =>
+          api.getConfig(cartId)
+        )
         if (!mounted || id !== fetchIdRef.current) return
-        _cache.set(k, { config: cfg, at: Date.now() })
         setConfig(cfg)
-      } catch (e: any) {
-        if (e?.name === "AbortError") return
+      } catch (e: unknown) {
         if (!mounted || id !== fetchIdRef.current) return
-        setError(e?.message || "Failed to load PayPal config")
+        setError(
+          e instanceof Error ? e.message : "Failed to load PayPal config"
+        )
       } finally {
         if (mounted && id === fetchIdRef.current) setLoading(false)
       }
@@ -79,9 +101,10 @@ export function usePayPalConfig({
 
     return () => {
       mounted = false
-      controller.abort()
     }
-  }, [api, baseUrl, cartId, enabled])
+  }, [api, key, cartId, enabled, retryToken])
 
-  return { config, loading, error }
+  const retry = useMemo(() => () => setRetryToken((t) => t + 1), [])
+
+  return { config, loading, error, retry }
 }

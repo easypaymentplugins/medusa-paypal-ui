@@ -24,8 +24,21 @@
  * </Text>
  */
 
-export const PAYPAL_WALLET_PROVIDER_ID = "pp_paypal_paypal"
-export const PAYPAL_CARD_PROVIDER_ID = "pp_paypal_card_paypal_card"
+import {
+  PAYPAL_WALLET_PROVIDER_ID,
+  PAYPAL_CARD_PROVIDER_ID,
+  PAYPAL_PROVIDER_IDS,
+  isPayPalProviderId,
+} from "./constants"
+import type { PayPalProviderId } from "./constants"
+
+export {
+  PAYPAL_WALLET_PROVIDER_ID,
+  PAYPAL_CARD_PROVIDER_ID,
+  PAYPAL_PROVIDER_IDS,
+  isPayPalProviderId,
+}
+export type { PayPalProviderId }
 
 export type PayPalPaymentInfo = { title: string }
 
@@ -39,14 +52,6 @@ export const paypalPaymentInfoMap: Record<string, PayPalPaymentInfo> = {
 export type PayPalConfigTitles = {
   paypal_title?: string | null
   card_title?: string | null
-}
-
-/** True when the provider id belongs to this PayPal plugin. */
-export function isPayPalProviderId(providerId?: string | null): boolean {
-  return (
-    providerId === PAYPAL_WALLET_PROVIDER_ID ||
-    providerId === PAYPAL_CARD_PROVIDER_ID
-  )
 }
 
 /**
@@ -101,13 +106,32 @@ export async function fetchPayPalConfig(opts: {
     return {}
   }
   try {
-    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/store/paypal/config`, {
-      headers: {
-        accept: "application/json",
-        ...(publishableApiKey ? { "x-publishable-api-key": publishableApiKey } : {}),
-      },
-      signal,
-    })
+    // Always arm the timeout — a caller-supplied signal composes with it
+    // rather than replacing it (matching the client-side HTTP client), so a
+    // signal that never fires can't leave the request hanging forever.
+    const timeoutMs = 30_000
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+    const onCallerAbort = () => controller.abort()
+    if (signal) {
+      if (signal.aborted) controller.abort()
+      else signal.addEventListener("abort", onCallerAbort)
+    }
+    let res: Response
+    try {
+      res = await fetch(`${baseUrl.replace(/\/$/, "")}/store/paypal/config`, {
+        headers: {
+          accept: "application/json",
+          ...(publishableApiKey
+            ? { "x-publishable-api-key": publishableApiKey }
+            : {}),
+        },
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timeoutId)
+      if (signal) signal.removeEventListener("abort", onCallerAbort)
+    }
     if (!res.ok) {
       return {}
     }

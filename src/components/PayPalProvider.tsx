@@ -5,7 +5,10 @@ import { PayPalScriptProvider } from "@paypal/react-paypal-js"
 import type { ReactPayPalScriptOptions } from "@paypal/react-paypal-js"
 import type { PayPalConfig } from "../client/types"
 
-const BN_CODE = "MBJTechnolabs_SI_SPB"
+// "MBJ_Medusa_SI" is the Medusa-platform BN code PayPal assigned on 2026-10-06
+// (replacing "MBJTechnolabs_SI_SPB"). Must stay in sync with the backend's
+// PAYPAL_PARTNER_ATTRIBUTION_ID so SDK and REST attribution match.
+const BN_CODE = "MBJ_Medusa_SI"
 
 export function PayPalProvider(props: {
   config: PayPalConfig
@@ -25,7 +28,13 @@ export function PayPalProvider(props: {
       "disable-funding": disableFunding,
       "data-partner-attribution-id": BN_CODE,
     }
-  }, [config, intent, disableFunding])
+  }, [
+    config.client_id,
+    config.currency,
+    config.client_token,
+    intent,
+    disableFunding,
+  ])
 
   return (
     <PayPalScriptProvider

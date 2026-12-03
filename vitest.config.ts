@@ -2,9 +2,9 @@ import { defineConfig } from "vitest/config"
 
 export default defineConfig({
   test: {
-    environment: "node",
+    // jsdom (not node): this is a React component library, so component/hook
+    // tests need a DOM. The framework-agnostic client tests run fine under it too.
+    environment: "jsdom",
     include: ["test/**/*.test.ts", "test/**/*.test.tsx"],
-    // Tests live in test/ (not src/) so they are not bundled by tsup nor shipped
-    // in the npm tarball (files = dist + src + README + LICENSE).
   },
 })

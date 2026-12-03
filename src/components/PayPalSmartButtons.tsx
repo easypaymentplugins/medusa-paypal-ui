@@ -1,177 +1,324 @@
 "use client"
-import React, { useMemo, useState } from "react"
-import { PayPalButtons } from "@paypal/react-paypal-js"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { PayPalButtons, usePayPalScriptReducer } from "@paypal/react-paypal-js"
 import { createPayPalStoreApi, markPaymentComplete } from "../client/paypal"
 import type { PayPalConfig } from "../client/types"
+import {
+  clearCartCaptured,
+  markCartCaptured,
+  wasCartCaptured,
+} from "../utils/captured-state"
+import { isNextRouterError } from "../utils/next-errors"
+import {
+  showProcessingOverlay,
+  hideProcessingOverlay,
+} from "../utils/processing-overlay"
+import {
+  AnimationStyles,
+  ErrorBanner,
+  LoadingCard,
+  ProcessingOverlayView,
+  SandboxNotice,
+} from "./internal/ui"
 
-const SPIN_STYLE = `@keyframes _pp_spin { to { transform: rotate(360deg) } }`
-
-const BUTTON_WIDTH_MAP: Record<string, string> = {
+// The admin "button width" setting is an upper bound, never a fixed width: a
+// fixed 400px button overflowed checkout columns narrower than that.
+const BUTTON_MAX_WIDTH_MAP: Record<string, string> = {
   small: "300px",
   medium: "400px",
   large: "500px",
-  responsive: "100%",
+  responsive: "none",
 }
 
 export function PayPalSmartButtons(props: {
   baseUrl: string
   publishableApiKey?: string
+  /** Forwarded to every API call — see `HttpOptions.credentials`. */
+  credentials?: RequestCredentials
   cartId: string
   config: PayPalConfig
-  onPaid?: (result: Record<string, unknown>) => void
+  onPaid?: (result: Record<string, unknown>) => void | Promise<void>
   onError?: (message: string) => void
 }) {
-  const { baseUrl, publishableApiKey, cartId, config, onPaid, onError } = props
+  const {
+    baseUrl,
+    publishableApiKey,
+    credentials,
+    cartId,
+    config,
+    onPaid,
+    onError,
+  } = props
   const api = useMemo(
-    () => createPayPalStoreApi({ baseUrl, publishableApiKey }),
-    [baseUrl, publishableApiKey]
+    () => createPayPalStoreApi({ baseUrl, publishableApiKey, credentials }),
+    [baseUrl, publishableApiKey, credentials]
   )
 
   const [error, setError] = useState<string | null>(null)
   const [processing, setProcessing] = useState(false)
+  // Synchronous mirror of `processing` — React state updates are async, so a
+  // second click in the same tick would slip past a state-based guard.
+  const processingRef = useRef(false)
+  // True while the shared full-page DOM overlay is mounted, so the component
+  // doesn't also render its own copy on top of it.
+  const [domOverlayUp, setDomOverlayUp] = useState(false)
+  const [buttonsReady, setButtonsReady] = useState(false)
+  const [loadTimedOut, setLoadTimedOut] = useState(false)
+  // Once a capture succeeded, the buyer's money is taken — any later failure
+  // (order finalization, consumer callback) must retry ONLY the finalization,
+  // never a fresh createOrder/capture, or a retry click would charge again.
+  const capturedRef = useRef<Record<string, unknown> | null>(null)
+  const [completionPending, setCompletionPending] = useState(false)
+  const [{ isPending, isResolved, isRejected }] = usePayPalScriptReducer()
+
+  const startProcessing = useCallback(() => {
+    processingRef.current = true
+    setProcessing(true)
+  }, [])
+
+  const stopProcessing = useCallback(() => {
+    hideProcessingOverlay()
+    setDomOverlayUp(false)
+    processingRef.current = false
+    setProcessing(false)
+  }, [])
+
+  const showOverlay = useCallback(() => {
+    showProcessingOverlay()
+    setDomOverlayUp(true)
+  }, [])
+
+  const handleInit = useCallback(() => {
+    setButtonsReady(true)
+  }, [])
+
+  // bfcache restore (Back button after a redirect) revives this page with the
+  // old React state — clear the processing flag so the buyer isn't stuck
+  // behind the in-component overlay.
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) {
+        processingRef.current = false
+        setProcessing(false)
+        setDomOverlayUp(false)
+      }
+    }
+    window.addEventListener("pageshow", onPageShow)
+    return () => window.removeEventListener("pageshow", onPageShow)
+  }, [])
+
+  // A reload/crash between capture and finalization loses the in-memory
+  // capturedRef — restore it from the persisted per-cart flag so the buyer
+  // gets the finalize-only Retry button instead of payment buttons that would
+  // fail confusingly against an already-captured PayPal order.
+  useEffect(() => {
+    if (capturedRef.current || !wasCartCaptured(cartId)) return
+    capturedRef.current = {}
+    setCompletionPending(true)
+    const msg =
+      "Your payment was already received for this cart. Please use the button below to finish placing your order — do not pay again."
+    setError(msg)
+  }, [cartId])
+
+  // The PayPal SDK never calls onInit when the buttons are ineligible (wrong
+  // country/currency/funding) — it silently renders nothing. Without a
+  // fallback the buyer stares at "Loading PayPal…" forever.
+  useEffect(() => {
+    if (!isResolved || buttonsReady) {
+      return
+    }
+    const t = setTimeout(() => setLoadTimedOut(true), 10_000)
+    return () => clearTimeout(t)
+  }, [isResolved, buttonsReady])
+
+  const finalizeCapturedPayment = useCallback(async () => {
+    const captured = capturedRef.current
+    if (!captured) return
+    startProcessing()
+    showOverlay()
+    setError(null)
+    try {
+      const completeResult = await markPaymentComplete(baseUrl, cartId, {
+        publishableApiKey,
+        credentials,
+      })
+      // The order is finalized — the persisted "captured" flag has served its
+      // purpose. Clear it before the consumer callback (which may redirect).
+      clearCartCaptured(cartId)
+      await onPaid?.({ ...captured, ...completeResult })
+      setCompletionPending(false)
+    } catch (e: unknown) {
+      if (isNextRouterError(e)) return
+      stopProcessing()
+      setCompletionPending(true)
+      const msg =
+        "Your payment was received, but finalizing your order failed. Please use the Retry button below — do not pay again."
+      setError(msg)
+      onError?.(msg)
+    }
+  }, [
+    baseUrl,
+    cartId,
+    publishableApiKey,
+    credentials,
+    onPaid,
+    onError,
+    startProcessing,
+    showOverlay,
+    stopProcessing,
+  ])
+
+  const showSpinner =
+    (isPending || (isResolved && !buttonsReady)) && !loadTimedOut
 
   if (!config.currency_supported) return null
 
-  const containerWidth = BUTTON_WIDTH_MAP[config.button_width ?? "responsive"] ?? "100%"
+  const containerMaxWidth =
+    BUTTON_MAX_WIDTH_MAP[config.button_width ?? "responsive"] ?? "none"
 
   return (
-    <div style={{ width: containerWidth, position: "relative" }}>
-      <style>{SPIN_STYLE}</style>
+    <div
+      style={{
+        width: "100%",
+        maxWidth: containerMaxWidth,
+        position: "relative",
+      }}
+    >
+      <AnimationStyles />
 
-      {processing && (
+      {processing && !domOverlayUp && (
+        <ProcessingOverlayView accent="#0070ba" />
+      )}
+
+      {showSpinner && <LoadingCard label="Loading PayPal…" />}
+
+      {loadTimedOut && !buttonsReady && !isRejected && (
+        <ErrorBanner>
+          PayPal is not available for this purchase. Please try a different
+          payment method.
+        </ErrorBanner>
+      )}
+
+      {isRejected && (
+        <ErrorBanner>
+          PayPal failed to load. Please refresh the page or try a different
+          payment method.
+        </ErrorBanner>
+      )}
+
+      {config.environment === "sandbox" && buttonsReady && (
+        <SandboxNotice style={{ marginBottom: 10 }}>
+          Sandbox mode — you will not be charged. Use your PayPal sandbox
+          account to complete the payment.
+        </SandboxNotice>
+      )}
+
+      {isResolved && !completionPending && (
         <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 10,
-            background: "rgba(255,255,255,0.90)",
-            borderRadius: 8,
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 10,
-            minHeight: 60,
-          }}
+          style={
+            buttonsReady
+              ? undefined
+              : {
+                  position: "absolute",
+                  left: -9999,
+                  opacity: 0,
+                  pointerEvents: "none",
+                }
+          }
         >
-          <div
+          <PayPalButtons
+            forceReRender={[config.currency, config.intent, cartId]}
+            onInit={handleInit}
             style={{
-              width: 28,
-              height: 28,
-              borderRadius: "50%",
-              border: "2.5px solid #e5e7eb",
-              borderTopColor: "#0070ba",
-              animation: "_pp_spin .7s linear infinite",
+              layout: "vertical",
+              color: config.button_color,
+              shape: config.button_shape,
+              label: config.button_label,
+              height: config.button_height,
+            }}
+            createOrder={async () => {
+              // Ref, not state: a double click lands before React applies the
+              // state update, so only the synchronous ref reliably blocks the
+              // second createOrder (and its duplicate PayPal order).
+              if (processingRef.current)
+                throw new Error("Payment already processing")
+              if (capturedRef.current) {
+                // Money was already captured for this cart — retry the order
+                // finalization instead of creating (and charging) a new order.
+                void finalizeCapturedPayment()
+                throw new Error(
+                  "Your payment was already received — finalizing your order."
+                )
+              }
+              setError(null)
+              startProcessing()
+              try {
+                const r = await api.createOrder(cartId)
+                return r.id
+              } catch (e: unknown) {
+                stopProcessing()
+                throw e
+              }
+            }}
+            onApprove={async (data: { orderID?: string }) => {
+              try {
+                startProcessing()
+                showOverlay()
+                setError(null)
+                const orderId = String(data?.orderID || "")
+                if (!orderId)
+                  throw new Error(
+                    "PayPal order ID is missing from approval response"
+                  )
+                const result = await api.captureOrder(cartId, orderId)
+                capturedRef.current = (result || {}) as Record<string, unknown>
+                // Persist across reloads: from here on, only finalization may
+                // ever be retried for this cart — never a fresh payment.
+                markCartCaptured(cartId)
+              } catch (e: unknown) {
+                if (isNextRouterError(e)) return
+                stopProcessing()
+                const msg =
+                  e instanceof Error ? e.message : "Payment capture failed"
+                setError(msg)
+                onError?.(msg)
+                return
+              }
+              // Past this point the buyer has been charged: completion failures
+              // surface a finalize-only Retry, never a fresh payment.
+              await finalizeCapturedPayment()
+            }}
+            onCancel={() => {
+              stopProcessing()
+            }}
+            onError={(err: Error | { message?: string }) => {
+              stopProcessing()
+              const msg =
+                err instanceof Error
+                  ? err.message
+                  : err?.message || "PayPal error"
+              setError(msg)
+              onError?.(msg)
             }}
           />
-          <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 13, color: "#374151", fontWeight: 500 }}>
-              Processing your payment…
-            </div>
-            <div style={{ fontSize: 12, color: "#6b7280", marginTop: 4 }}>
-              Please do not close or refresh this page
-            </div>
-          </div>
         </div>
       )}
 
-      {config.environment === "sandbox" && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-            padding: "10px 14px",
-            background: "#eff6ff",
-            border: "1px solid #bfdbfe",
-            borderRadius: 8,
-            fontSize: 13,
-            color: "#1e40af",
-            lineHeight: 1.5,
-            marginBottom: 10,
-          }}
+      {completionPending && (
+        <button
+          type="button"
+          onClick={() => void finalizeCapturedPayment()}
+          disabled={processing}
+          aria-busy={processing}
+          className="_pp-btn"
+          style={{ marginTop: 4 }}
         >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#1e40af"
-            strokeWidth="2"
-            strokeLinecap="round"
-            style={{ flexShrink: 0, marginTop: 1 }}
-          >
-            <circle cx="12" cy="12" r="10" />
-            <path d="M12 8v4M12 16h.01" />
-          </svg>
-          <span>
-            Sandbox mode — you will not be charged. Use your PayPal sandbox
-            account to complete the payment.
-          </span>
-        </div>
+          Retry — finish placing my order
+        </button>
       )}
-
-      <PayPalButtons
-        style={{
-          layout: "vertical",
-          color: config.button_color,
-          shape: config.button_shape,
-          label: config.button_label,
-          height: config.button_height,
-        }}
-        createOrder={async () => {
-          setError(null)
-          const r = await api.createOrder(cartId)
-          return r.id
-        }}
-        onApprove={async (data: { orderID?: string }) => {
-          try {
-            setProcessing(true)
-            setError(null)
-            const orderId = String(data?.orderID || "")
-            const result = await api.captureOrder(cartId, orderId)
-
-            const completeResult = await markPaymentComplete(baseUrl, cartId, publishableApiKey)
-
-            onPaid?.({ ...result, ...completeResult })
-          } catch (e: unknown) {
-            const msg = e instanceof Error ? e.message : "Payment capture failed"
-            setError(msg)
-            onError?.(msg)
-          } finally {
-            setProcessing(false)
-          }
-        }}
-        onCancel={() => {
-          setProcessing(false)
-        }}
-        onError={(err: Error | { message?: string }) => {
-          setProcessing(false)
-          const msg = err instanceof Error ? err.message : err?.message || "PayPal error"
-          setError(msg)
-          onError?.(msg)
-        }}
-      />
 
       {error ? (
-        <div
-          style={{
-            marginTop: 10,
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-            padding: "10px 14px",
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            borderRadius: 8,
-            fontSize: 13,
-            color: "#b91c1c",
-            lineHeight: 1.5,
-          }}
-        >
-          <span style={{ flexShrink: 0, fontSize: 15 }}>⚠️</span>
-          <span>{error}</span>
-        </div>
+        <ErrorBanner style={{ marginTop: 10 }}>{error}</ErrorBanner>
       ) : null}
     </div>
   )
