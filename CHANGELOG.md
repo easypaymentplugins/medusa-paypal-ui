@@ -2,6 +2,12 @@
 
 All notable changes to `@easypayment/medusa-paypal-ui` are documented here.
 
+## 1.3.17 — 2026-12-03
+
+Version aligned with `@easypayment/medusa-payment-paypal` 1.3.17, which fixes
+startup on Medusa 2.23 and webhook status tracking. No code changes in this
+package.
+
 ## 1.3.16 — 2026-12-03
 
 Version aligned with `@easypayment/medusa-payment-paypal` 1.3.16, a security

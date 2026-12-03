@@ -1,6 +1,6 @@
 {
   "name": "@easypayment/medusa-paypal-ui",
-  "version": "1.3.16",
+  "version": "1.3.17",
   "description": "PayPal checkout UI for Medusa v2 storefronts — PayPal Buttons, hosted card fields, and server-safe order helpers for Next.js and React. Companion to @easypayment/medusa-payment-paypal.",
   "license": "MIT",
   "type": "module",
