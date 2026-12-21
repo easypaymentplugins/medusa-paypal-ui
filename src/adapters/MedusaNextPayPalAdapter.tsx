@@ -11,8 +11,14 @@ import {
 } from "../constants"
 import { usePayPalConfig } from "../hooks/usePayPalConfig"
 import { AnimationStyles } from "../components/internal/ui"
+import {
+  PayPalMessagesProvider,
+  usePayPalMessages,
+  type PayPalMessages,
+} from "../messages"
 
 function PayPalLoadingCard() {
+  const messages = usePayPalMessages()
   return (
     <div
       role="status"
@@ -41,10 +47,10 @@ function PayPalLoadingCard() {
       />
       <div>
         <div style={{ fontSize: 13, fontWeight: 500, color: "#111827" }}>
-          Connecting to PayPal…
+          {messages.connecting}
         </div>
         <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>
-          Setting up secure payment
+          {messages.connectingDetail}
         </div>
       </div>
     </div>
@@ -58,6 +64,7 @@ function PayPalErrorCard({
   message: string
   onRetry?: () => void
 }) {
+  const messages = usePayPalMessages()
   return (
     <div
       role="alert"
@@ -70,7 +77,7 @@ function PayPalErrorCard({
         color: "#b91c1c",
       }}
     >
-      {message}
+      {messages.genericError || message}
       {onRetry && (
         <button
           type="button"
@@ -88,7 +95,7 @@ function PayPalErrorCard({
             cursor: "pointer",
           }}
         >
-          Try again
+          {messages.tryAgain}
         </button>
       )}
     </div>
@@ -101,6 +108,7 @@ function PayPalErrorCard({
  * at blank space under a selected payment option.
  */
 function PayPalUnavailableCard({ label }: { label: string }) {
+  const messages = usePayPalMessages()
   return (
     <div
       role="status"
@@ -113,8 +121,7 @@ function PayPalUnavailableCard({ label }: { label: string }) {
         color: "#6b7280",
       }}
     >
-      {label} is currently unavailable. Please choose a different payment
-      method.
+      {messages.methodUnavailable.replace("{method}", () => label)}
     </div>
   )
 }
@@ -135,12 +142,27 @@ export type MedusaNextPayPalAdapterProps = {
     paypal?: string
     paypalCard?: string
   }
+  /**
+   * Language of the PayPal buttons and card fields, such as `de_DE` or
+   * `de-DE`. Left out, or not supported by PayPal, PayPal picks the language.
+   */
+  locale?: string
+  /** Translations of the texts shown to the buyer. Missing keys stay English. */
+  messages?: Partial<PayPalMessages>
   onSuccess?: (cartId: string) => void | Promise<void>
   onError?: (message: string) => void
   onPaid?: (result: unknown) => void | Promise<void>
 }
 
 export function MedusaNextPayPalAdapter(props: MedusaNextPayPalAdapterProps) {
+  return (
+    <PayPalMessagesProvider messages={props.messages}>
+      <Adapter {...props} />
+    </PayPalMessagesProvider>
+  )
+}
+
+function Adapter(props: MedusaNextPayPalAdapterProps) {
   const {
     cartId,
     selectedProviderId,
@@ -149,6 +171,7 @@ export function MedusaNextPayPalAdapter(props: MedusaNextPayPalAdapterProps) {
     credentials,
     currencyCode,
     providerIds,
+    locale,
     onSuccess,
     onError,
     onPaid,
@@ -206,6 +229,7 @@ export function MedusaNextPayPalAdapter(props: MedusaNextPayPalAdapterProps) {
         config={config}
         intent={config.intent === "authorize" ? "authorize" : "capture"}
         disableFunding={disableFunding}
+        locale={locale}
       >
         {isCardProvider ? (
           <PayPalAdvancedCard

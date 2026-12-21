@@ -1,3 +1,5 @@
+import { DEFAULT_PAYPAL_MESSAGES, type PayPalMessages } from "../messages"
+
 /**
  * Buyer-facing wording for PayPal hosted card field errors.
  *
@@ -7,14 +9,13 @@
  * here.
  */
 
-const FIELD_MESSAGES: Record<string, string> = {
-  INVALID_NUMBER: "Enter a valid card number.",
-  INVALID_EXPIRY: "Enter a valid expiration date.",
-  INVALID_CVV: "Enter a valid security code.",
-  INVALID_NAME: "Enter the name on the card.",
-  INELIGIBLE_CARD_VENDOR:
-    "This card type is not accepted. Please use a different card.",
-}
+const FIELD_MESSAGES = {
+  INVALID_NUMBER: "invalidCardNumber",
+  INVALID_EXPIRY: "invalidExpirationDate",
+  INVALID_CVV: "invalidSecurityCode",
+  INVALID_NAME: "invalidCardName",
+  INELIGIBLE_CARD_VENDOR: "cardNotAccepted",
+} as const
 
 /** Order the messages are shown in: top-to-bottom, as the fields appear. */
 const FIELD_ORDER = [
@@ -23,17 +24,17 @@ const FIELD_ORDER = [
   "INELIGIBLE_CARD_VENDOR",
   "INVALID_EXPIRY",
   "INVALID_CVV",
-]
+] as const
 
-export const GENERIC_CARD_ERROR =
-  "Please check your card details and try again."
+export const GENERIC_CARD_ERROR = DEFAULT_PAYPAL_MESSAGES.checkCardDetails
 
 /**
  * One sentence for a set of card field error codes, or null when the list has
  * no code we know. Several invalid fields read as one instruction each.
  */
 export function describeCardFieldErrors(
-  codes: readonly unknown[] | null | undefined
+  codes: readonly unknown[] | null | undefined,
+  messages: PayPalMessages = DEFAULT_PAYPAL_MESSAGES
 ): string | null {
   if (!Array.isArray(codes)) return null
   const known = new Set(
@@ -47,7 +48,7 @@ export function describeCardFieldErrors(
   )
   if (known.size === 0) return null
   return FIELD_ORDER.filter((code) => known.has(code))
-    .map((code) => FIELD_MESSAGES[code])
+    .map((code) => messages[FIELD_MESSAGES[code]])
     .join(" ")
 }
 
@@ -57,7 +58,10 @@ export function describeCardFieldErrors(
  * example) is kept; anything else that looks like a bare code falls back to a
  * generic prompt.
  */
-export function describeCardError(error: unknown): string {
+export function describeCardError(
+  error: unknown,
+  messages: PayPalMessages = DEFAULT_PAYPAL_MESSAGES
+): string {
   const raw =
     error instanceof Error
       ? error.message
@@ -65,16 +69,19 @@ export function describeCardError(error: unknown): string {
         ? error
         : String((error as { message?: unknown } | null)?.message ?? "")
   const message = raw.trim()
-  if (!message) return GENERIC_CARD_ERROR
+  if (!message) return messages.checkCardDetails
 
   // submit() can reject with one code or several ("INVALID_NUMBER,INVALID_CVV").
-  const fromCodes = describeCardFieldErrors(message.split(/[\s,;]+/))
+  const fromCodes = describeCardFieldErrors(message.split(/[\s,;]+/), messages)
   if (fromCodes) return fromCodes
 
   // A bare machine code we do not know: never show it to a buyer.
-  if (/^[A-Z0-9_]+$/.test(message)) return GENERIC_CARD_ERROR
+  if (/^[A-Z0-9_]+$/.test(message)) return messages.checkCardDetails
 
-  return message
+  // Our own sentence, already in the buyer's language.
+  if (message === messages.finalizing) return message
+
+  return messages.genericError || message
 }
 
 type FieldState = { isValid?: boolean; isEmpty?: boolean } | null | undefined
@@ -97,7 +104,8 @@ export type CardFieldsStateLike = {
  * PayPal reports itself, such as an unsupported card brand.
  */
 export function describeCardFieldsState(
-  state: CardFieldsStateLike | undefined
+  state: CardFieldsStateLike | undefined,
+  messages: PayPalMessages = DEFAULT_PAYPAL_MESSAGES
 ): string | null {
   if (!state || state.isFormValid === true) return null
 
@@ -113,5 +121,5 @@ export function describeCardFieldsState(
     codes.push("INVALID_CVV")
   }
 
-  return describeCardFieldErrors(codes) || GENERIC_CARD_ERROR
+  return describeCardFieldErrors(codes, messages) || messages.checkCardDetails
 }

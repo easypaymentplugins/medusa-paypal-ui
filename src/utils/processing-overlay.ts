@@ -1,3 +1,5 @@
+import { DEFAULT_PAYPAL_MESSAGES } from "../messages"
+
 const OVERLAY_ID = "__pp_processing_overlay"
 
 let cleanupNavListener: (() => void) | null = null
@@ -8,7 +10,11 @@ export function isProcessingOverlayVisible(): boolean {
   return !!document.getElementById(OVERLAY_ID)
 }
 
-export function showProcessingOverlay() {
+export function showProcessingOverlay(text?: {
+  title?: string
+  /** A line break (`\n`) is kept. */
+  detail?: string
+}) {
   if (typeof document === "undefined") return
   if (document.getElementById(OVERLAY_ID)) return
 
@@ -37,15 +43,19 @@ export function showProcessingOverlay() {
       </svg>
     </div>
     <div style="text-align:center">
-      <div style="font-size:18px;font-weight:600;color:#111827;letter-spacing:-0.01em">Processing your payment</div>
-      <div style="font-size:14px;color:#6b7280;margin-top:6px;line-height:1.5">
-        This may take a few moments. Please do not close<br>or refresh this page.
-      </div>
+      <div style="font-size:18px;font-weight:600;color:#111827;letter-spacing:-0.01em" data-pp-title></div>
+      <div style="font-size:14px;color:#6b7280;margin-top:6px;line-height:1.5;white-space:pre-line" data-pp-detail></div>
     </div>
     <div style="width:200px;height:3px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px" aria-hidden="true">
       <div class="_pp-ov-progress" style="width:40%;height:100%;background:linear-gradient(90deg,#0070ba,#003087);border-radius:3px"></div>
     </div>
   `
+
+  // Set as text, never as HTML: the sentences come from the storefront.
+  overlay.querySelector("[data-pp-title]")!.textContent =
+    text?.title || DEFAULT_PAYPAL_MESSAGES.processingTitle
+  overlay.querySelector("[data-pp-detail]")!.textContent =
+    text?.detail || DEFAULT_PAYPAL_MESSAGES.processingDetail
 
   Object.assign(overlay.style, {
     position: "fixed",

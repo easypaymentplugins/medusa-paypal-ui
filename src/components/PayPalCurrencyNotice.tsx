@@ -2,6 +2,7 @@
 
 import React from "react"
 import type { PayPalConfig } from "../client/types"
+import { usePayPalMessages } from "../messages"
 
 const FONT_STACK =
   "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
@@ -13,6 +14,7 @@ const FONT_STACK =
  * bare gray box, so a declined currency reads as a clear, intentional state.
  */
 export function PayPalCurrencyNotice({ config }: { config: PayPalConfig }) {
+  const messages = usePayPalMessages()
   if (config.currency_supported) return null
 
   const errors = config.currency_errors || []
@@ -55,7 +57,7 @@ export function PayPalCurrencyNotice({ config }: { config: PayPalConfig }) {
             letterSpacing: "-0.01em",
           }}
         >
-          PayPal isn't available for this currency
+          {messages.currencyUnavailable}
         </div>
         {errors.length > 0 && (
           <ul

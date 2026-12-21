@@ -16,9 +16,15 @@ export {
   isPayPalProviderId,
 }
 
+import {
+  PayPalMessagesProvider,
+  usePayPalMessages,
+  type PayPalMessages,
+} from "../messages"
 import { AnimationStyles } from "./internal/ui"
 
 function SessionInitCard() {
+  const messages = usePayPalMessages()
   return (
     <div
       role="status"
@@ -47,7 +53,7 @@ function SessionInitCard() {
         }}
       />
       <div style={{ fontSize: 13, fontWeight: 500, color: "#111827" }}>
-        Setting up payment…
+        {messages.settingUp}
       </div>
     </div>
   )
@@ -66,6 +72,10 @@ export type PayPalPaymentSectionProps = {
    */
   currencyCode?: string
   sessionLoading?: boolean
+  /** See `MedusaNextPayPalAdapter`. */
+  locale?: string
+  /** Translations of the texts shown to the buyer. Missing keys stay English. */
+  messages?: Partial<PayPalMessages>
   onSuccess?: (cartId: string) => void | Promise<void>
   onError?: (message: string) => void
   onPaid?: (result: unknown) => void | Promise<void>
@@ -87,12 +97,20 @@ export function PayPalPaymentSection({
   credentials,
   currencyCode,
   sessionLoading = false,
+  locale,
+  messages,
   onSuccess,
   onError,
   onPaid,
 }: PayPalPaymentSectionProps) {
   if (!isPayPalProviderId(selectedProviderId)) return null
-  if (sessionLoading) return <SessionInitCard />
+  if (sessionLoading) {
+    return (
+      <PayPalMessagesProvider messages={messages}>
+        <SessionInitCard />
+      </PayPalMessagesProvider>
+    )
+  }
 
   return (
     <MedusaNextPayPalAdapter
@@ -102,6 +120,8 @@ export function PayPalPaymentSection({
       publishableApiKey={publishableApiKey}
       credentials={credentials}
       currencyCode={currencyCode}
+      locale={locale}
+      messages={messages}
       onSuccess={onSuccess}
       onError={onError}
       onPaid={onPaid}

@@ -8,6 +8,7 @@ import {
   markCartCaptured,
   wasCartCaptured,
 } from "../utils/captured-state"
+import { usePayPalMessages } from "../messages"
 import { isNextRouterError } from "../utils/next-errors"
 import {
   showProcessingOverlay,
@@ -54,6 +55,13 @@ export function PayPalSmartButtons(props: {
     [baseUrl, publishableApiKey, credentials]
   )
 
+  const messages = usePayPalMessages()
+  const { alreadyPaid, finalizeFailed } = messages
+  // PayPal and backend errors are in English; a translated storefront can
+  // show its own sentence instead. onError still gets the original.
+  const forBuyer = (message: string) =>
+    (message !== messages.finalizing && messages.genericError) || message
+
   const [error, setError] = useState<string | null>(null)
   const [processing, setProcessing] = useState(false)
   // Synchronous mirror of `processing` — React state updates are async, so a
@@ -69,7 +77,8 @@ export function PayPalSmartButtons(props: {
   // never a fresh createOrder/capture, or a retry click would charge again.
   const capturedRef = useRef<Record<string, unknown> | null>(null)
   const [completionPending, setCompletionPending] = useState(false)
-  const [{ isPending, isResolved, isRejected }] = usePayPalScriptReducer()
+  const [{ isInitial, isPending, isResolved, isRejected }] =
+    usePayPalScriptReducer()
 
   const startProcessing = useCallback(() => {
     processingRef.current = true
@@ -84,9 +93,12 @@ export function PayPalSmartButtons(props: {
   }, [])
 
   const showOverlay = useCallback(() => {
-    showProcessingOverlay()
+    showProcessingOverlay({
+      title: messages.processingTitle,
+      detail: messages.processingDetail,
+    })
     setDomOverlayUp(true)
-  }, [])
+  }, [messages.processingTitle, messages.processingDetail])
 
   const handleInit = useCallback(() => {
     setButtonsReady(true)
@@ -115,10 +127,8 @@ export function PayPalSmartButtons(props: {
     if (capturedRef.current || !wasCartCaptured(cartId)) return
     capturedRef.current = {}
     setCompletionPending(true)
-    const msg =
-      "Your payment was already received for this cart. Please use the button below to finish placing your order — do not pay again."
-    setError(msg)
-  }, [cartId])
+    setError(alreadyPaid)
+  }, [cartId, alreadyPaid])
 
   // The PayPal SDK never calls onInit when the buttons are ineligible (wrong
   // country/currency/funding) — it silently renders nothing. Without a
@@ -151,10 +161,8 @@ export function PayPalSmartButtons(props: {
       if (isNextRouterError(e)) return
       stopProcessing()
       setCompletionPending(true)
-      const msg =
-        "Your payment was received, but finalizing your order failed. Please use the Retry button below — do not pay again."
-      setError(msg)
-      onError?.(msg)
+      setError(finalizeFailed)
+      onError?.(finalizeFailed)
     }
   }, [
     baseUrl,
@@ -166,10 +174,11 @@ export function PayPalSmartButtons(props: {
     startProcessing,
     showOverlay,
     stopProcessing,
+    finalizeFailed,
   ])
 
   const showSpinner =
-    (isPending || (isResolved && !buttonsReady)) && !loadTimedOut
+    (isInitial || isPending || (isResolved && !buttonsReady)) && !loadTimedOut
 
   if (!config.currency_supported) return null
 
@@ -190,26 +199,17 @@ export function PayPalSmartButtons(props: {
         <ProcessingOverlayView accent="#0070ba" />
       )}
 
-      {showSpinner && <LoadingCard label="Loading PayPal…" />}
+      {showSpinner && <LoadingCard label={messages.loadingPayPal} />}
 
       {loadTimedOut && !buttonsReady && !isRejected && (
-        <ErrorBanner>
-          PayPal is not available for this purchase. Please try a different
-          payment method.
-        </ErrorBanner>
+        <ErrorBanner>{messages.notAvailable}</ErrorBanner>
       )}
 
-      {isRejected && (
-        <ErrorBanner>
-          PayPal failed to load. Please refresh the page or try a different
-          payment method.
-        </ErrorBanner>
-      )}
+      {isRejected && <ErrorBanner>{messages.loadFailed}</ErrorBanner>}
 
       {config.environment === "sandbox" && buttonsReady && (
         <SandboxNotice style={{ marginBottom: 10 }}>
-          Sandbox mode — you will not be charged. Use your PayPal sandbox
-          account to complete the payment.
+          {messages.sandboxWallet}
         </SandboxNotice>
       )}
 
@@ -246,9 +246,7 @@ export function PayPalSmartButtons(props: {
                 // Money was already captured for this cart — retry the order
                 // finalization instead of creating (and charging) a new order.
                 void finalizeCapturedPayment()
-                throw new Error(
-                  "Your payment was already received — finalizing your order."
-                )
+                throw new Error(messages.finalizing)
               }
               setError(null)
               startProcessing()
@@ -280,7 +278,7 @@ export function PayPalSmartButtons(props: {
                 stopProcessing()
                 const msg =
                   e instanceof Error ? e.message : "Payment capture failed"
-                setError(msg)
+                setError(forBuyer(msg))
                 onError?.(msg)
                 return
               }
@@ -297,7 +295,7 @@ export function PayPalSmartButtons(props: {
                 err instanceof Error
                   ? err.message
                   : err?.message || "PayPal error"
-              setError(msg)
+              setError(forBuyer(msg))
               onError?.(msg)
             }}
           />
@@ -313,7 +311,7 @@ export function PayPalSmartButtons(props: {
           className="_pp-btn"
           style={{ marginTop: 4 }}
         >
-          Retry — finish placing my order
+          {messages.retryFinalize}
         </button>
       )}
 

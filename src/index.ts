@@ -11,6 +11,13 @@ export * from "./components/PayPalSmartButtons"
 export * from "./components/PayPalAdvancedCard"
 export * from "./adapters/MedusaNextPayPalAdapter"
 export * from "./components/PayPalPaymentSection"
+export * from "./components/PayPalPaymentMethods"
+export {
+  DEFAULT_PAYPAL_MESSAGES,
+  PayPalMessagesProvider,
+  usePayPalMessages,
+} from "./messages"
+export type { PayPalMessages } from "./messages"
 export * from "./hooks/usePayPalPaymentMethods"
 export {
   showProcessingOverlay,

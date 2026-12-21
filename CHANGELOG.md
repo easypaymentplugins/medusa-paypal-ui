@@ -2,6 +2,43 @@
 
 All notable changes to `@easypayment/medusa-paypal-ui` are documented here.
 
+## 1.4.0 — 2026-12-21
+
+Existing integrations keep working without changes.
+
+### Added
+
+- **`PayPalPaymentMethods`:** the PayPal and card options of a payment step in
+  one component: titles and on/off state from Medusa Admin, payment session,
+  loading and error states, and the payment form. Setup in the Medusa starter
+  goes from 9 steps to 4 small edits, and works on the current starter, where
+  the old copy-and-paste file no longer did.
+- **`locale`:** sets the language of the PayPal buttons and card fields
+  ([#1](https://github.com/easypaymentplugins/medusa-paypal-ui/issues/1)).
+  `de-DE` and `de_DE` both work. When PayPal does not support the locale, its
+  script is loaded again without it, so the buyer can still pay.
+- **`messages`:** translates every text shown to the buyer
+  ([#2](https://github.com/easypaymentplugins/medusa-paypal-ui/issues/2)).
+  Thanks to dqili for both requests.
+
+### Fixed
+
+- The card form could appear with empty boxes instead of input fields. PayPal's
+  script was loaded twice when the form was mounted twice in quick succession,
+  which happens in development with React strict mode and when a buyer switches
+  payment methods while the script is loading. The later script removed the
+  fields of the earlier one.
+- Pressing Enter or the pay button right after typing the last digit could do
+  nothing. The form was checked before that digit had arrived.
+- When PayPal's card fields do not respond, the buyer now sees a message.
+  Before, the pay button did nothing.
+
+## 1.3.18 — 2026-12-11
+
+Version aligned with `@easypayment/medusa-payment-paypal` 1.3.18. No code
+changes in this package. The card checkout was checked end to end with the
+1.3.18 backend before release.
+
 ## 1.3.17 — 2026-12-03
 
 Version aligned with `@easypayment/medusa-payment-paypal` 1.3.17, which fixes

@@ -1,6 +1,7 @@
 "use client"
 
 import React from "react"
+import { usePayPalMessages } from "../../messages"
 
 /**
  * Shared presentational pieces for the payment components. One definition of
@@ -90,6 +91,7 @@ export function ShieldIcon({
  * override that text.
  */
 export function ProcessingOverlayView({ accent }: { accent: string }) {
+  const messages = usePayPalMessages()
   return (
     <div
       role="status"
@@ -143,7 +145,7 @@ export function ProcessingOverlayView({ accent }: { accent: string }) {
             letterSpacing: "-0.01em",
           }}
         >
-          Processing your payment
+          {messages.processingTitle}
         </div>
         <div
           style={{
@@ -151,11 +153,10 @@ export function ProcessingOverlayView({ accent }: { accent: string }) {
             color: "#6b7280",
             marginTop: 6,
             lineHeight: 1.5,
+            whiteSpace: "pre-line",
           }}
         >
-          This may take a few moments. Please do not close
-          <br />
-          or refresh this page.
+          {messages.processingDetail}
         </div>
       </div>
       <div

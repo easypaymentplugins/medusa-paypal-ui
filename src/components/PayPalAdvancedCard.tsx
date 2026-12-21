@@ -17,6 +17,7 @@ import {
   markCartCaptured,
   wasCartCaptured,
 } from "../utils/captured-state"
+import { DEFAULT_PAYPAL_MESSAGES, usePayPalMessages } from "../messages"
 import {
   describeCardError,
   describeCardFieldsState,
@@ -105,6 +106,27 @@ const fieldPlaceholderStyle: React.CSSProperties = {
   pointerEvents: "none",
 }
 
+// PayPal's fields answer within milliseconds. When they never do, they are not
+// there, and without a limit the pay button would do nothing and say nothing.
+const FIELDS_TIMEOUT_MS = 8_000
+
+// What the buyer types reaches us with a short delay. Someone who presses Enter
+// or the pay button right after the last digit is ahead of it.
+const LAST_KEYSTROKE_MS = 400
+
+/** The state of the hosted fields, or null when they do not answer. */
+async function readFields<T>(getState: () => Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), FIELDS_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([getState(), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** A hosted card field over its loading placeholder. */
 function HostedField({ children }: { children: React.ReactNode }) {
   return (
@@ -132,9 +154,10 @@ function SubmitButton({
   onInvalid: (message: string) => void
   /** Returns false when a submit is already in flight. */
   onSubmit: () => boolean
-  onSubmitError: (message: string) => void
+  onSubmitError: (error: unknown) => void
 }) {
   const { cardFieldsForm } = usePayPalCardFields()
+  const messages = usePayPalMessages()
   const isDisabled = disabled || !cardFieldsForm
 
   const submit = React.useCallback(async () => {
@@ -143,7 +166,20 @@ function SubmitButton({
     // Check the fields first: an incomplete form is the buyer's to fix in
     // place, without the full-screen processing overlay flashing up.
     try {
-      const invalid = describeCardFieldsState(await cardFieldsForm.getState())
+      const findProblem = async () => {
+        const state = await readFields(() => cardFieldsForm.getState())
+        return state
+          ? describeCardFieldsState(state, messages)
+          : messages.loadFailed
+      }
+      let invalid = await findProblem()
+      if (invalid) {
+        // Look again before complaining: the last keystroke may be on its way.
+        // Its change event would also clear the message straight away, and the
+        // pay button would seem to do nothing.
+        await new Promise((resolve) => setTimeout(resolve, LAST_KEYSTROKE_MS))
+        invalid = await findProblem()
+      }
       if (invalid) {
         onInvalid(invalid)
         return
@@ -158,9 +194,9 @@ function SubmitButton({
     // A sync try/catch here would miss it entirely, leaving the buyer stuck
     // under the full-screen processing overlay forever.
     Promise.resolve(cardFieldsForm.submit()).catch((e: unknown) => {
-      onSubmitError(describeCardError(e))
+      onSubmitError(e)
     })
-  }, [cardFieldsForm, disabled, onInvalid, onSubmit, onSubmitError])
+  }, [cardFieldsForm, disabled, messages, onInvalid, onSubmit, onSubmitError])
 
   React.useEffect(() => {
     submitRef.current = () => void submit()
@@ -207,6 +243,9 @@ export function PayPalAdvancedCard(props: {
     [baseUrl, publishableApiKey, credentials]
   )
 
+  const messages = usePayPalMessages()
+  const { alreadyPaid, finalizeFailed } = messages
+
   const [error, setError] = useState<string | null>(null)
   // A problem with what the buyer typed (as opposed to a failed payment):
   // shown in place, cleared as soon as they edit a field.
@@ -222,12 +261,16 @@ export function PayPalAdvancedCard(props: {
   // must retry ONLY the order finalization, never a fresh order/capture.
   const capturedRef = useRef<Record<string, unknown> | null>(null)
   const [completionPending, setCompletionPending] = useState(false)
-  const [{ isPending, isResolved, isRejected }] = usePayPalScriptReducer()
+  const [{ isInitial, isPending, isResolved, isRejected }] =
+    usePayPalScriptReducer()
 
   const showOverlay = React.useCallback(() => {
-    showProcessingOverlay()
+    showProcessingOverlay({
+      title: messages.processingTitle,
+      detail: messages.processingDetail,
+    })
     setDomOverlayUp(true)
-  }, [])
+  }, [messages.processingTitle, messages.processingDetail])
 
   const resetSubmitState = React.useCallback(() => {
     hideProcessingOverlay()
@@ -261,10 +304,8 @@ export function PayPalAdvancedCard(props: {
     if (capturedRef.current || !wasCartCaptured(cartId)) return
     capturedRef.current = {}
     setCompletionPending(true)
-    setError(
-      "Your payment was already received for this cart. Please use the button below to finish placing your order — do not pay again."
-    )
-  }, [cartId])
+    setError(alreadyPaid)
+  }, [cartId, alreadyPaid])
 
   const finalizeCapturedPayment = React.useCallback(async () => {
     const captured = capturedRef.current
@@ -286,10 +327,8 @@ export function PayPalAdvancedCard(props: {
       if (isNextRouterError(e)) return
       resetSubmitState()
       setCompletionPending(true)
-      const msg =
-        "Your payment was received, but finalizing your order failed. Please use the Retry button below — do not pay again."
-      setError(msg)
-      onError?.(msg)
+      setError(finalizeFailed)
+      onError?.(finalizeFailed)
     }
   }, [
     baseUrl,
@@ -300,17 +339,27 @@ export function PayPalAdvancedCard(props: {
     onError,
     showOverlay,
     resetSubmitState,
+    finalizeFailed,
   ])
+
+  // The buyer may see a translated sentence; onError gets the original.
+  const reportCardError = (e: unknown) => {
+    setError(describeCardError(e, messages))
+    onError?.(describeCardError(e, { ...messages, genericError: undefined }))
+  }
+
+  // PayPal's fields bring their own hints; only a translated one replaces them.
+  const hint = (
+    key: "cardNumber" | "expirationPlaceholder" | "securityCodePlaceholder"
+  ) =>
+    messages[key] === DEFAULT_PAYPAL_MESSAGES[key]
+      ? {}
+      : { placeholder: messages[key] }
 
   if (!config.currency_supported) return null
 
   if (isRejected) {
-    return (
-      <ErrorBanner>
-        PayPal failed to load. Please refresh the page or try a different
-        payment method.
-      </ErrorBanner>
-    )
+    return <ErrorBanner>{messages.loadFailed}</ErrorBanner>
   }
 
   if (!config.client_token) {
@@ -325,18 +374,20 @@ export function PayPalAdvancedCard(props: {
           color: "#92400e",
         }}
       >
-        Card fields unavailable — missing client token from backend.
+        {messages.cardUnavailable}
       </div>
     )
   }
 
   const isSandbox = config.environment === "sandbox"
+  const [sandboxBefore, sandboxAfter = ""] =
+    messages.sandboxCard.split("{card}")
 
-  if (isPending) {
+  if (isInitial || isPending) {
     return (
       <div>
         <AnimationStyles />
-        <LoadingCard label="Loading card fields…" />
+        <LoadingCard label={messages.loadingCard} />
       </div>
     )
   }
@@ -364,9 +415,7 @@ export function PayPalAdvancedCard(props: {
             // Money was already captured for this cart — retry the order
             // finalization instead of creating (and charging) a new order.
             void finalizeCapturedPayment()
-            throw new Error(
-              "Your payment was already received — finalizing your order."
-            )
+            throw new Error(messages.finalizing)
           }
           creatingOrderRef.current = true
           try {
@@ -395,9 +444,7 @@ export function PayPalAdvancedCard(props: {
           } catch (e: unknown) {
             if (isNextRouterError(e)) return
             resetSubmitState()
-            const msg = describeCardError(e)
-            setError(msg)
-            onError?.(msg)
+            reportCardError(e)
             return
           }
           // Past this point the buyer has been charged: completion failures
@@ -408,9 +455,7 @@ export function PayPalAdvancedCard(props: {
           resetSubmitState()
         }}
         onError={(e: Error | { message?: string }) => {
-          const msg = describeCardError(e)
-          setError(msg)
-          onError?.(msg)
+          reportCardError(e)
           resetSubmitState()
         }}
       >
@@ -424,25 +469,24 @@ export function PayPalAdvancedCard(props: {
         >
           {isSandbox && (
             <SandboxNotice>
-              Sandbox mode — use test card{" "}
+              {sandboxBefore}
               <strong
                 style={{ fontFamily: "monospace", letterSpacing: "0.05em" }}
               >
                 4111 1111 1111 1111
-              </strong>{" "}
-              with any future date and any CVV.
+              </strong>
+              {sandboxAfter}
             </SandboxNotice>
           )}
 
           <div>
-            {/* eslint-disable-next-line jsx-a11y/label-has-associated-control --
-    the PayPal hosted field below is a cross-origin iframe; it cannot be
+            {/* The PayPal hosted field below is a cross-origin iframe; it cannot be
     associated via htmlFor, and PayPal provides the accessible name inside */}
             <label style={labelStyle} id="_pp-label-card-number">
-              Card number
+              {messages.cardNumber}
             </label>
             <HostedField>
-              <PayPalNumberField />
+              <PayPalNumberField {...hint("cardNumber")} />
             </HostedField>
           </div>
 
@@ -454,25 +498,23 @@ export function PayPalAdvancedCard(props: {
             }}
           >
             <div>
-              {/* eslint-disable-next-line jsx-a11y/label-has-associated-control --
-    the PayPal hosted field below is a cross-origin iframe; it cannot be
+              {/* The PayPal hosted field below is a cross-origin iframe; it cannot be
     associated via htmlFor, and PayPal provides the accessible name inside */}
               <label style={labelStyle} id="_pp-label-expiry">
-                Expiration date
+                {messages.expirationDate}
               </label>
               <HostedField>
-                <PayPalExpiryField />
+                <PayPalExpiryField {...hint("expirationPlaceholder")} />
               </HostedField>
             </div>
             <div>
-              {/* eslint-disable-next-line jsx-a11y/label-has-associated-control --
-    the PayPal hosted field below is a cross-origin iframe; it cannot be
+              {/* The PayPal hosted field below is a cross-origin iframe; it cannot be
     associated via htmlFor, and PayPal provides the accessible name inside */}
               <label style={labelStyle} id="_pp-label-cvv">
-                Security code
+                {messages.securityCode}
               </label>
               <HostedField>
-                <PayPalCVVField />
+                <PayPalCVVField {...hint("securityCodePlaceholder")} />
               </HostedField>
             </div>
           </div>
@@ -487,9 +529,7 @@ export function PayPalAdvancedCard(props: {
             }}
           >
             <LockIcon color="#6b7280" />
-            <span>
-              Your card details are encrypted and sent securely to PayPal.
-            </span>
+            <span>{messages.cardSecure}</span>
           </div>
 
           {completionPending ? (
@@ -500,13 +540,15 @@ export function PayPalAdvancedCard(props: {
               disabled={submitting}
               aria-busy={submitting}
             >
-              Retry — finish placing my order
+              {messages.retryFinalize}
             </button>
           ) : (
             <SubmitButton
               disabled={submitting}
               busy={submitting}
-              label={submitting ? "Processing…" : "Pay by Card"}
+              label={
+                submitting ? messages.processingButton : messages.payByCard
+              }
               submitRef={submitRef}
               onInvalid={(msg) => {
                 // Not reported through onError: nothing failed, the buyer
@@ -523,10 +565,9 @@ export function PayPalAdvancedCard(props: {
                 showOverlay()
                 return true
               }}
-              onSubmitError={(msg) => {
+              onSubmitError={(e) => {
                 resetSubmitState()
-                setError(msg)
-                onError?.(msg)
+                reportCardError(e)
               }}
             />
           )}
